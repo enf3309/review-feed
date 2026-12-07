@@ -6,11 +6,6 @@ on:
     - cron: "23 13 * * *"
   workflow_dispatch: {}
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
-
 concurrency:
   group: review-feed
   cancel-in-progress: false
@@ -18,13 +13,12 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -43,9 +37,6 @@ jobs:
         with:
           path: public
 
-      - id: deploy
-        uses: actions/deploy-pages@v4
-
       # 공개 저장소는 60일간 변경이 없으면 예약 실행이 꺼진다.
       # 매주 월요일 실행 기록을 커밋해 저장소를 활성 상태로 유지한다.
       - name: 실행 기록 남기기 (주 1회)
@@ -58,3 +49,18 @@ jobs:
             git diff --cached --quiet || git commit -m "피드 실행 기록 갱신"
             git push
           fi
+
+  # 올리기와 배포를 같은 작업에서 연달아 하면 배포가 파일을 못 찾는 경우가 있어
+  # 배포는 별도 작업으로 분리한다.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
