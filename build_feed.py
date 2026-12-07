@@ -41,6 +41,11 @@ class ConfigError(Exception):
     pass
 
 
+def _is_past_last_page(error: Exception) -> bool:
+    """마지막 페이지를 넘겨 요청했을 때 크리마가 돌려주는 오류인지 확인."""
+    return "exceeds total pages" in str(error)
+
+
 def env(name: str, default: str | None = None, required: bool = False) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
@@ -140,15 +145,22 @@ class CremaClient:
         """start~end(포함) 리뷰. 30페이지를 꽉 채우면 잘렸다고 보고 True 반환."""
         collected: list = []
         for page in range(1, MAX_PAGES + 1):
-            batch = self.get(
-                "/v1/reviews",
-                {
-                    "limit": PAGE_LIMIT,
-                    "page": page,
-                    "start_date": start.isoformat(),
-                    "end_date": end.isoformat(),
-                },
-            )
+            try:
+                batch = self.get(
+                    "/v1/reviews",
+                    {
+                        "limit": PAGE_LIMIT,
+                        "page": page,
+                        "start_date": start.isoformat(),
+                        "end_date": end.isoformat(),
+                    },
+                )
+            except RuntimeError as error:
+                # 리뷰 수가 정확히 100의 배수면 다음 페이지가 없어서
+                # 크리마가 400(exceeds total pages)을 돌려준다. 끝으로 본다.
+                if page > 1 and _is_past_last_page(error):
+                    return collected, False
+                raise
             if not isinstance(batch, list):
                 raise RuntimeError("크리마 리뷰 응답 형식이 예상과 다릅니다.")
             collected.extend(batch)
@@ -190,7 +202,12 @@ class CremaClient:
         names: dict = {}
         page = 1
         while page <= 2000:
-            batch = self.get("/v1/products", {"limit": PAGE_LIMIT, "page": page})
+            try:
+                batch = self.get("/v1/products", {"limit": PAGE_LIMIT, "page": page})
+            except RuntimeError as error:
+                if page > 1 and _is_past_last_page(error):
+                    break
+                raise
             if not isinstance(batch, list) or not batch:
                 break
             for product in batch:
