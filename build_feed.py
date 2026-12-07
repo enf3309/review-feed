@@ -79,7 +79,17 @@ class CremaClient:
                 if error.code == 429 or error.code >= 500:
                     last_error = f"HTTP {error.code}"
                 else:
-                    raise RuntimeError(f"크리마 API 오류: HTTP {error.code}") from None
+                    # 크리마가 돌려준 오류 설명을 함께 보여준다 (토큰은 가린다).
+                    try:
+                        detail = error.read().decode("utf-8", "replace")[:400]
+                    except Exception:
+                        detail = ""
+                    if self.token:
+                        detail = detail.replace(self.token, "***")
+                    detail = " ".join(detail.split())
+                    raise RuntimeError(
+                        f"크리마 API 오류: HTTP {error.code} {detail}".rstrip()
+                    ) from None
             except (urllib.error.URLError, TimeoutError) as error:
                 last_error = type(error).__name__
             time.sleep(2 ** attempt)
@@ -115,6 +125,10 @@ class CremaClient:
                 data = self._open(urllib.request.Request(url))
                 time.sleep(REQUEST_PAUSE)
                 return json.loads(data)
+            except RuntimeError as error:
+                # 어떤 요청에서 실패했는지 알 수 있게 조건을 덧붙인다 (토큰 제외).
+                shown = ", ".join(f"{k}={v}" for k, v in (params or {}).items())
+                raise RuntimeError(f"{error} [요청: {path} {shown}]") from None
             except urllib.error.HTTPError:
                 if retry:
                     raise RuntimeError("크리마 API 인증 실패(401).") from None
@@ -163,8 +177,10 @@ class CremaClient:
         cursor = first_day
         while cursor <= last_day:
             window_end = min(cursor + timedelta(days=WINDOW_DAYS - 1), last_day)
-            for review in self.reviews_between(cursor, window_end):
+            window = self.reviews_between(cursor, window_end)
+            for review in window:
                 by_id[review.get("id")] = review
+            print(f"  {cursor} ~ {window_end}: {len(window)}개", flush=True)
             cursor = window_end + timedelta(days=1)
         return list(by_id.values())
 
@@ -333,7 +349,7 @@ def main() -> int:
 
     client = CremaClient(app_id, secret)
     try:
-        print(f"크리마 리뷰 조회: {first_day} ~ {today}")
+        print(f"크리마 리뷰 조회: {first_day} ~ {today}", flush=True)
         raw_reviews = client.all_reviews(first_day, today)
         print(f"  가져온 리뷰: {len(raw_reviews)}개")
         try:
