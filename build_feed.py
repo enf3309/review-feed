@@ -251,6 +251,31 @@ def load_gtins(path: str) -> dict:
     return gtins
 
 
+def load_product_overrides(path: str) -> dict:
+    """products.csv 를 읽는다. 머천트 센터 상품 데이터와 값을 맞추기 위한 표.
+
+    열: code(크리마 상품 번호, 필수), sku(머천트 센터 제품 ID), gtin, brand, mpn, url
+    빈 칸은 기본값을 쓴다. 파일이 없으면 빈 dict.
+    """
+    overrides: dict = {}
+    if not os.path.exists(path):
+        return overrides
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+            code = row.get("code", "")
+            if not code:
+                continue
+            overrides[code] = {
+                "sku": row.get("sku", ""),
+                "gtin": re.sub(r"\D", "", row.get("gtin", "")),
+                "brand": row.get("brand", ""),
+                "mpn": row.get("mpn", ""),
+                "url": row.get("url", ""),
+            }
+    return overrides
+
+
 def select_reviews(reviews: list, include_third_party: bool) -> tuple[list, dict]:
     """구글에 보낼 수 있는 리뷰만 고른다. 제외 사유별 개수도 함께 반환."""
     skipped = {"숨김": 0, "평점 없음": 0, "내용 없음": 0, "상품코드 없음": 0, "외부 채널": 0}
@@ -280,9 +305,11 @@ def build_feed(
     brand: str = "",
     product_names: dict | None = None,
     gtins: dict | None = None,
+    overrides: dict | None = None,
 ) -> ET.ElementTree:
     product_names = product_names or {}
     gtins = gtins or {}
+    overrides = overrides or {}
 
     feed = ET.Element(
         "feed",
@@ -300,7 +327,14 @@ def build_feed(
     # 요소 순서는 구글 스키마가 정한 순서를 그대로 따라야 한다.
     for review in reviews:
         code = str(review["product_code"]).strip()
-        product_url = url_template.replace("{code}", urllib.parse.quote(code, safe=""))
+        extra = overrides.get(code, {})
+        product_url = extra.get("url") or url_template.replace(
+            "{code}", urllib.parse.quote(code, safe="")
+        )
+        gtin = extra.get("gtin") or gtins.get(code, "")
+        product_brand = extra.get("brand") or brand
+        mpn = extra.get("mpn", "")
+        sku = extra.get("sku") or code
 
         item = ET.SubElement(reviews_el, "review")
         ET.SubElement(item, "review_id").text = str(review["id"])
@@ -324,11 +358,14 @@ def build_feed(
         products = ET.SubElement(item, "products")
         product = ET.SubElement(products, "product")
         ids = ET.SubElement(product, "product_ids")
-        if code in gtins:
-            ET.SubElement(ET.SubElement(ids, "gtins"), "gtin").text = gtins[code]
-        ET.SubElement(ET.SubElement(ids, "skus"), "sku").text = code
-        if brand:
-            ET.SubElement(ET.SubElement(ids, "brands"), "brand").text = brand
+        # 순서 고정: gtins, mpns, skus, brands
+        if gtin:
+            ET.SubElement(ET.SubElement(ids, "gtins"), "gtin").text = gtin
+        if mpn:
+            ET.SubElement(ET.SubElement(ids, "mpns"), "mpn").text = mpn
+        ET.SubElement(ET.SubElement(ids, "skus"), "sku").text = sku
+        if product_brand:
+            ET.SubElement(ET.SubElement(ids, "brands"), "brand").text = product_brand
         product_name = clean_text(product_names.get(code))
         if product_name:
             ET.SubElement(product, "product_name").text = product_name
@@ -388,6 +425,7 @@ def main() -> int:
         return 1
 
     gtins = load_gtins(gtin_path)
+    overrides = load_product_overrides(env("PRODUCT_FILE", "products.csv"))
     tree = build_feed(
         reviews,
         shop_name=shop_name,
@@ -395,23 +433,34 @@ def main() -> int:
         brand=brand,
         product_names=names,
         gtins=gtins,
+        overrides=overrides,
     )
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     tree.write(output_path, encoding="UTF-8", xml_declaration=True)
 
-    with_gtin = sum(1 for r in reviews if str(r["product_code"]).strip() in gtins)
+    def _code(r):
+        return str(r["product_code"]).strip()
+
+    with_gtin = sum(
+        1 for r in reviews if overrides.get(_code(r), {}).get("gtin") or _code(r) in gtins
+    )
+    mapped = sum(1 for r in reviews if _code(r) in overrides)
     status = {
         "generated_at": datetime.now(KST).isoformat(timespec="seconds"),
         "reviews_in_feed": len(reviews),
         "reviews_with_gtin": with_gtin,
+        "reviews_mapped_to_merchant_products": mapped,
         "products_reviewed": len({str(r["product_code"]).strip() for r in reviews}),
     }
     status_path = os.path.join(os.path.dirname(output_path) or ".", "status.json")
     with open(status_path, "w", encoding="utf-8") as handle:
         json.dump(status, handle, ensure_ascii=False, indent=2)
 
-    print(f"피드 생성 완료: {output_path} (리뷰 {len(reviews)}개, GTIN 포함 {with_gtin}개)")
+    print(
+        f"피드 생성 완료: {output_path} (리뷰 {len(reviews)}개, "
+        f"products.csv 매핑 {mapped}개, GTIN 포함 {with_gtin}개)"
+    )
     return 0
 
 
