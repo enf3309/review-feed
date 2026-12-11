@@ -364,7 +364,9 @@ def build_feed(
         if mpn:
             ET.SubElement(ET.SubElement(ids, "mpns"), "mpn").text = mpn
         ET.SubElement(ET.SubElement(ids, "skus"), "sku").text = sku
-        if product_brand:
+        # 브랜드는 MPN과 짝일 때만 넣는다. 브랜드만 있으면 구글이
+        # "불필요한 태그"로 표시하고 리뷰를 '검토 필요'에 남겨 둔다.
+        if product_brand and mpn:
             ET.SubElement(ET.SubElement(ids, "brands"), "brand").text = product_brand
         product_name = clean_text(product_names.get(code))
         if product_name:
