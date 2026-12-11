@@ -227,6 +227,21 @@ def clean_text(value) -> str:
     return _INVALID_XML.sub("", str(value or "")).strip()
 
 
+def simplify_url(url: str) -> str:
+    """상품 주소에서 상품 번호(branduid) 외의 파라미터를 뺀다.
+
+    주소에 '&current_category=' 처럼 '&' 뒤에 특수문자 이름(curren 등)으로
+    읽힐 수 있는 글자가 오면 구글이 리뷰에 "불필요한 태그"가 있다고 표시한다.
+    상품 번호만 남기면 '&' 자체가 없어진다.
+    """
+    parts = urllib.parse.urlsplit(url)
+    values = urllib.parse.parse_qs(parts.query).get("branduid")
+    if not values:
+        return url
+    query = urllib.parse.urlencode({"branduid": values[0]})
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+
+
 def mask_name(name: str) -> str:
     """작성자 이름 가리기: '홍길동' -> '홍**'. 이미 가려져 있으면 그대로 둔다."""
     name = clean_text(name)
@@ -328,8 +343,9 @@ def build_feed(
     for review in reviews:
         code = str(review["product_code"]).strip()
         extra = overrides.get(code, {})
-        product_url = extra.get("url") or url_template.replace(
-            "{code}", urllib.parse.quote(code, safe="")
+        product_url = simplify_url(
+            extra.get("url")
+            or url_template.replace("{code}", urllib.parse.quote(code, safe=""))
         )
         gtin = extra.get("gtin") or gtins.get(code, "")
         product_brand = extra.get("brand") or brand
